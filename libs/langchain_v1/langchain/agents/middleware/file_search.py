@@ -384,8 +384,11 @@ class FilesystemFileSearchMiddleware(AgentMiddleware[AgentState[ResponseT], Cont
                     continue
 
                 try:
-                    content = file_path.read_text()
-                except (UnicodeDecodeError, PermissionError):
+                    # `rg` searches files as UTF-8 and replaces invalid bytes, so
+                    # the fallback must decode the same way instead of relying on
+                    # the platform default encoding.
+                    content = file_path.read_text(encoding="utf-8", errors="replace")
+                except PermissionError:
                     continue
 
                 # Search content

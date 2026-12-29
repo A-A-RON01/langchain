@@ -601,3 +601,49 @@ class TestGrepEdgeCases:
 
         # Large file should be skipped
         assert "/small.txt" in result
+
+
+class TestGrepFallbackEncoding:
+    """The Python fallback must not depend on the platform default encoding."""
+
+    @staticmethod
+    def _simulate_default_encoding(monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:
+        """Make `Path.read_text()` without an explicit encoding use `encoding`."""
+        real_read_text = Path.read_text
+
+        def read_text_with_default(
+            self: Path, encoding: str | None = None, errors: str | None = None
+        ) -> str:
+            return real_read_text(self, encoding=encoding or default, errors=errors)
+
+        default = encoding
+        monkeypatch.setattr(Path, "read_text", read_text_with_default)
+
+    def test_fallback_finds_utf8_file_under_non_utf8_default(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """UTF-8 files are searchable when the default encoding cannot decode them."""
+        # Chinese text encoded as UTF-8 is not valid cp936 (the Windows default for
+        # Chinese locales), so decoding it with the platform default raises.
+        (tmp_path / "notes.md").write_text("# 标题\nneedle\n", encoding="utf-8")
+        self._simulate_default_encoding(monkeypatch, "cp936")
+
+        middleware = FilesystemFileSearchMiddleware(root_path=str(tmp_path), use_ripgrep=False)
+
+        assert isinstance(middleware.grep_search, StructuredTool)
+        assert middleware.grep_search.func is not None
+        result = middleware.grep_search.func(pattern="needle")
+
+        assert result == "/notes.md"
+
+    def test_fallback_matches_ascii_in_file_with_invalid_utf8(self, tmp_path: Path) -> None:
+        """Files that are not valid UTF-8 are searched with undecodable bytes replaced."""
+        (tmp_path / "latin.txt").write_bytes(b"needle \xe9t\xe9\n\xff\n")
+
+        middleware = FilesystemFileSearchMiddleware(root_path=str(tmp_path), use_ripgrep=False)
+
+        assert isinstance(middleware.grep_search, StructuredTool)
+        assert middleware.grep_search.func is not None
+        result = middleware.grep_search.func(pattern="needle", output_mode="content")
+
+        assert result == "/latin.txt:1:needle \ufffdt\ufffd"
